@@ -108,11 +108,13 @@ function dailyReport() {
   const uploads = ch && ch.length ? ch[0].contentDetails.relatedPlaylists.uploads : null;
   const ids = [];
   let token = '';
-  if (uploads) do {
-    const page = YouTube.PlaylistItems.list('contentDetails', { playlistId: uploads, maxResults: 50, pageToken: token });
-    (page.items || []).forEach(it => ids.push(it.contentDetails.videoId));
-    token = page.nextPageToken || '';
-  } while (token);
+  try {
+    if (uploads) do {
+      const page = YouTube.PlaylistItems.list('contentDetails', { playlistId: uploads, maxResults: 50, pageToken: token });
+      (page.items || []).forEach(it => ids.push(it.contentDetails.videoId));
+      token = page.nextPageToken || '';
+    } while (token);
+  } catch (e) { Logger.log('No uploads yet: ' + e.message); } // empty channel has no uploads list
   const vids = [];
   for (let i = 0; i < ids.length; i += 50) {
     (YouTube.Videos.list('snippet,statistics', { id: ids.slice(i, i + 50).join(',') }).items || []).forEach(v => vids.push(v));

@@ -1,0 +1,18 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Architecture - Puddlebrook Pipeline</title><link rel="stylesheet" href="style.css"></head><body class="wide" style="max-width:1150px;margin:16px auto">
+<h2 style="margin:4px 0">Puddlebrook Pipeline: architecture</h2>
+<p class="small" style="margin:4px 0">Single-user Google Apps Script (GCP project 670143365843). Runs on time-based triggers in the owner's Google account. No servers, no database, no other users.</p>
+<div class="row">
+<div class="box"><b>Cantina</b><br>(AI animation app)<br>owner renders episode</div><div class="arrow">&rarr;</div>
+<div class="box"><b>fetchRenders()</b><br>hourly trigger<br>UrlFetchApp downloads mp4</div><div class="arrow">&rarr;</div>
+<div class="box"><b>Google Drive</b><br>owner's folders<br>05 Ready to Upload</div><div class="arrow">&rarr;</div>
+<div class="box"><b>uploadNext()</b><br>daily 4 PM trigger<br>reads metadata from script Doc</div><div class="arrow">&rarr;</div>
+<div class="box" style="background:#fdecea;border-color:#c00"><b>YouTube Data API v3</b><br>videos.insert<br>(owner's channel only)</div>
+</div>
+<div class="row">
+<div class="box"><b>Production Tracker</b><br>Google Sheet<br>status, video URL, views</div><div class="arrow">&larr;</div>
+<div class="box"><b>dailyReport()</b><br>daily 8 AM trigger</div><div class="arrow">&larr;</div>
+<div class="box" style="background:#fdecea;border-color:#c00"><b>YouTube Data API v3</b><br>channels.list &rarr; playlistItems.list &rarr; videos.list<br>(public statistics of owner's videos)</div>
+</div>
+<div class="row"><div class="box"><b>MailApp</b><br>emails daily view report to the owner only</div></div>
+<p class="small" style="margin:4px 0"><b>Auth:</b> OAuth 2.0 via Apps Script, consented once by the channel owner (scope youtube + Drive/Docs/Sheets/send_mail). <b>Quota:</b> ~1 videos.insert/day + ~4 list calls/day. <b>Data storage:</b> only the owner's own Google Sheet. Nothing is shared with third parties.</p>
+</body></html>

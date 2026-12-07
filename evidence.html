@@ -1,0 +1,28 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>OAuth and upload evidence - Puddlebrook Pipeline</title><link rel="stylesheet" href="style.css"></head><body style="max-width:1150px;margin:12px auto">
+<h2 style="margin:4px 0">Puddlebrook Pipeline: OAuth flow and upload interface</h2>
+<div style="display:flex;gap:16px">
+<div style="flex:1"><h3 style="margin:4px 0">OAuth consent and scopes</h3>
+<p class="small" style="margin:2px 0">App: <b>Puddlebrook Pipeline</b> (External, in production, 1 user). Consent shown by Google when the owner first runs the script. Scopes requested (from Apps Script &gt; Overview &gt; Project OAuth Scopes):</p>
+<table><tr><th>Scope</th><th>Why</th></tr>
+<tr><td>auth/youtube</td><td>Upload owner's episodes; read their videos' stats</td></tr>
+<tr><td>auth/drive</td><td>Read rendered videos, move to Published</td></tr>
+<tr><td>auth/documents</td><td>Read title/description from script Doc</td></tr>
+<tr><td>auth/spreadsheets</td><td>Update production tracker</td></tr>
+<tr><td>auth/script.send_mail</td><td>Email daily report to owner</td></tr>
+<tr><td>auth/script.external_request</td><td>Download rendered video file</td></tr>
+<tr><td>auth/script.scriptapp</td><td>Run on schedule</td></tr>
+<tr><td>auth/userinfo.email</td><td>Send report to owner's address</td></tr></table>
+<p class="small"><b>Revocation:</b> myaccount.google.com/permissions &rarr; Puddlebrook Pipeline &rarr; Remove access.</p></div>
+<div style="flex:1"><h3 style="margin:4px 0">Upload interface</h3>
+<p class="small" style="margin:2px 0">There is no public UI. The owner's interface is a Google Sheet tracker; one row per episode:</p>
+<table><tr><th>Episode</th><th>Status</th><th>Render file</th><th>YouTube URL</th><th>Views 48h / 7d</th></tr>
+<tr><td>EP001</td><td>Ready</td><td>Drive link</td><td>(filled after upload)</td><td>(filled by report)</td></tr></table>
+<p class="small" style="margin:6px 0">Upload call (uploadNext):</p>
+<pre style="font-size:11px;background:#f4f4f4;padding:6px;margin:0">YouTube.Videos.insert({
+  snippet: { title, description, tags, categoryId: '1' },
+  status: { privacyStatus: 'public',
+            selfDeclaredMadeForKids: false,
+            containsSyntheticMedia: true }
+}, 'snippet,status', driveFile.getBlob());</pre>
+<p class="small">Titles/descriptions come from the owner's own script Doc. One upload per day, owner's channel only.</p></div></div>
+</body></html>

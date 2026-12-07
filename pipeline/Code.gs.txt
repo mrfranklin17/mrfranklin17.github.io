@@ -1,0 +1,171 @@
+/**
+ * Rules of Puddlebrook - hands-off pipeline (Google Apps Script)
+ * fetchRenders(): hourly. Downloads Cantina video links listed in the tracker straight into Drive.
+ * uploadNext():   daily (after YouTube API audit). Uploads the next finished episode to the YouTube channel as a Short.
+ * dailyReport():  daily 8 AM. Emails view counts and writes 48h / 7d views into the tracker.
+ * Nothing touches your computer.
+ */
+const CFG = {
+  TRACKER_ID: '<owner-drive-id>',
+  SHEET_NAME: 'Untitled',
+  RENDERS_FOLDER: '<owner-drive-id>',   // 04 Renders - From Cantina
+  READY_FOLDER: '<owner-drive-id>',     // 05 Ready to Upload
+  PUBLISHED_FOLDER: '<owner-drive-id>', // 06 Published
+  SCRIPTS_SENT_FOLDER: '<owner-drive-id>', // 02 Scripts - Sent to Cantina
+  SCRIPTS_QUEUE_FOLDER: '<owner-drive-id>', // 01 Scripts - Queue
+  AUTO_APPROVE: true,   // true = no review step; renders go straight to the upload line
+  UPLOAD_HOUR: 16,      // 4 PM, script time zone
+  REPORT_HOUR: 8,       // 8 AM, script time zone
+  CATEGORY_ID: '1',     // Film & Animation
+  CHANNEL_ID: 'UC_PhJCzdXtBNpCg_iLiKb2g' // @RulesOfPuddlebrook
+};
+// Tracker columns (1-based)
+const COL = { EP: 1, TITLE: 2, STATUS: 3, SCRIPT: 4, SENT: 5, RENDER_FILE: 6, READY_DATE: 7,
+              YT_URL: 8, PUB_DATE: 9, V48: 10, V7D: 11, NOTES: 12, RENDER_URL: 13 };
+
+function sheet_() {
+  return SpreadsheetApp.openById(CFG.TRACKER_ID).getSheetByName(CFG.SHEET_NAME);
+}
+
+function fetchRenders() {
+  const sh = sheet_();
+  const rows = sh.getDataRange().getValues();
+  const folder = DriveApp.getFolderById(CFG.AUTO_APPROVE ? CFG.READY_FOLDER : CFG.RENDERS_FOLDER);
+  let count = 0;
+  for (let r = 1; r < rows.length; r++) {
+    const ep = rows[r][COL.EP - 1], url = rows[r][COL.RENDER_URL - 1], have = rows[r][COL.RENDER_FILE - 1];
+    if (!ep || !url || have) continue;
+    const resp = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+    if (resp.getResponseCode() !== 200) {
+      sh.getRange(r + 1, COL.NOTES).setValue('Fetch failed: HTTP ' + resp.getResponseCode());
+      continue;
+    }
+    const file = folder.createFile(resp.getBlob().setName(ep + '.mp4'));
+    sh.getRange(r + 1, COL.RENDER_FILE).setValue(file.getUrl());
+    sh.getRange(r + 1, COL.STATUS).setValue(CFG.AUTO_APPROVE ? 'Ready' : 'Rendered');
+    if (CFG.AUTO_APPROVE) sh.getRange(r + 1, COL.READY_DATE).setValue(new Date());
+    count++;
+  }
+  Logger.log('Fetched ' + count + ' video(s).');
+}
+
+/** Reads title / description / hashtags from the episode's script doc. */
+function metadata_(ep, fallbackTitle) {
+  const meta = { title: fallbackTitle + ' #shorts', description: 'Rules of Puddlebrook.', tags: [] };
+  [CFG.SCRIPTS_SENT_FOLDER, CFG.SCRIPTS_QUEUE_FOLDER].some(id => {
+    const it = DriveApp.getFolderById(id).searchFiles("title contains '" + ep + "' and trashed = false");
+    if (!it.hasNext()) return false;
+    const text = DocumentApp.openById(it.next().getId()).getBody().getText();
+    const grab = k => { const m = text.match(new RegExp('^' + k + ':\\s*(.+)$', 'm')); return m ? m[1].trim() : ''; };
+    const t = grab('Title'), d = grab('Description'), h = grab('Hashtags');
+    if (t) meta.title = t;
+    meta.description = (d || meta.description) + (h ? '\n\n' + h : '');
+    meta.tags = (h.match(/#\w+/g) || []).map(s => s.slice(1));
+    return true;
+  });
+  meta.title = meta.title.slice(0, 100);
+  return meta;
+}
+
+/** Uploads the oldest finished episode that isn't on YouTube yet (one per run). */
+function uploadNext() {
+  const sh = sheet_();
+  const rows = sh.getDataRange().getValues();
+  for (let r = 1; r < rows.length; r++) {
+    const row = rows[r];
+    const status = String(row[COL.STATUS - 1]);
+    const ok = status === 'Ready' || (CFG.AUTO_APPROVE && status === 'Rendered');
+    if (!row[COL.EP - 1] || !row[COL.RENDER_FILE - 1] || row[COL.YT_URL - 1] || !ok) continue;
+    const ep = row[COL.EP - 1];
+    const fileId = String(row[COL.RENDER_FILE - 1]).match(/[-\w]{25,}/)[0];
+    const file = DriveApp.getFileById(fileId);
+    const meta = metadata_(ep, row[COL.TITLE - 1]);
+    try {
+      const video = YouTube.Videos.insert({
+        snippet: { title: meta.title, description: meta.description, tags: meta.tags, categoryId: CFG.CATEGORY_ID },
+        status: { privacyStatus: 'public', selfDeclaredMadeForKids: false, containsSyntheticMedia: true }
+      }, 'snippet,status', file.getBlob());
+      sh.getRange(r + 1, COL.YT_URL).setValue('https://youtube.com/shorts/' + video.id);
+      sh.getRange(r + 1, COL.PUB_DATE).setValue(new Date());
+      sh.getRange(r + 1, COL.STATUS).setValue('Published');
+      file.moveTo(DriveApp.getFolderById(CFG.PUBLISHED_FOLDER));
+      Logger.log('Uploaded ' + ep + ' as ' + video.id);
+    } catch (e) {
+      sh.getRange(r + 1, COL.NOTES).setValue('Upload failed: ' + e.message);
+      Logger.log('Upload failed for ' + ep + ': ' + e.message);
+    }
+    return; // one per day
+  }
+  Logger.log('Nothing ready to upload.');
+}
+
+/** Emails a views summary for every video on the channel and fills the tracker's 48h / 7d columns. */
+function dailyReport() {
+  const sh = sheet_();
+  const rows = sh.getDataRange().getValues();
+  // All public uploads on the channel (works no matter how the video was uploaded)
+  const ch = YouTube.Channels.list('contentDetails', { id: CFG.CHANNEL_ID }).items;
+  const uploads = ch && ch.length ? ch[0].contentDetails.relatedPlaylists.uploads : null;
+  const ids = [];
+  let token = '';
+  if (uploads) do {
+    const page = YouTube.PlaylistItems.list('contentDetails', { playlistId: uploads, maxResults: 50, pageToken: token });
+    (page.items || []).forEach(it => ids.push(it.contentDetails.videoId));
+    token = page.nextPageToken || '';
+  } while (token);
+  const vids = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    (YouTube.Videos.list('snippet,statistics', { id: ids.slice(i, i + 50).join(',') }).items || []).forEach(v => vids.push(v));
+  }
+  const now = new Date();
+  let total = 0;
+  const lines = vids.map(v => {
+    const views = Number(v.statistics.viewCount || 0), likes = Number(v.statistics.likeCount || 0);
+    total += views;
+    const pub = new Date(v.snippet.publishedAt), ageH = (now - pub) / 36e5;
+    const m = v.snippet.title.match(/^(.*?)(\s*#.*)?$/), base = m ? m[1].trim().toLowerCase() : '';
+    // Match to tracker row by title; record URL, publish date, 48h / 7d views
+    for (let r = 1; r < rows.length; r++) {
+      const t = String(rows[r][COL.TITLE - 1]).trim().toLowerCase();
+      if (!t || (t !== base && base.indexOf(t) !== 0)) continue;
+      if (!rows[r][COL.YT_URL - 1]) {
+        sh.getRange(r + 1, COL.YT_URL).setValue('https://youtube.com/shorts/' + v.id);
+        sh.getRange(r + 1, COL.PUB_DATE).setValue(pub);
+        sh.getRange(r + 1, COL.STATUS).setValue('Published');
+      }
+      if (ageH >= 48 && !rows[r][COL.V48 - 1]) sh.getRange(r + 1, COL.V48).setValue(views);
+      if (ageH >= 168 && !rows[r][COL.V7D - 1]) sh.getRange(r + 1, COL.V7D).setValue(views);
+      break;
+    }
+    return { title: v.snippet.title, views: views, likes: likes, pub: pub, url: 'https://youtube.com/shorts/' + v.id };
+  });
+  lines.sort((a, b) => b.views - a.views);
+  const props = PropertiesService.getScriptProperties();
+  const prevTotal = Number(props.getProperty('lastTotal') || 0);
+  props.setProperty('lastTotal', String(total));
+  const tz = Session.getScriptTimeZone();
+  const day = Utilities.formatDate(now, tz, 'EEE MMM d');
+  const diff = total - prevTotal;
+  let html = '<h2>Rules of Puddlebrook: daily views, ' + day + '</h2>' +
+    '<p><b>' + total.toLocaleString() + '</b> total views (' + (diff >= 0 ? '+' : '') + diff.toLocaleString() +
+    ' since yesterday) across ' + lines.length + ' video(s).</p>';
+  if (lines.length) {
+    html += '<table border="1" cellpadding="6" style="border-collapse:collapse"><tr><th>Video</th><th>Views</th><th>Likes</th><th>Posted</th></tr>' +
+      lines.map(l => '<tr><td><a href="' + l.url + '">' + l.title + '</a></td><td>' + l.views.toLocaleString() +
+        '</td><td>' + l.likes + '</td><td>' + Utilities.formatDate(l.pub, tz, 'MMM d') + '</td></tr>').join('') + '</table>';
+  } else {
+    html += '<p>No public videos on the channel yet.</p>';
+  }
+  const ready = rows.filter((x, i) => i > 0 && x[COL.RENDER_FILE - 1] && !x[COL.YT_URL - 1]).length;
+  html += '<p>' + ready + ' finished episode(s) not on YouTube yet. <a href="https://docs.google.com/spreadsheets/d/' + CFG.TRACKER_ID + '">Open tracker</a></p>';
+  MailApp.sendEmail({ to: Session.getEffectiveUser().getEmail(), subject: 'Puddlebrook views: ' + total.toLocaleString() + ' total (' + day + ')', htmlBody: html });
+}
+
+/** Run once. Sets up all three schedules. */
+function setupTriggers() {
+  ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('fetchRenders').timeBased().everyHours(1).create();
+  // uploadNext is switched on once YouTube approves the API audit:
+  // ScriptApp.newTrigger('uploadNext').timeBased().everyDays(1).atHour(CFG.UPLOAD_HOUR).create();
+  ScriptApp.newTrigger('dailyReport').timeBased().everyDays(1).atHour(CFG.REPORT_HOUR).create();
+}
